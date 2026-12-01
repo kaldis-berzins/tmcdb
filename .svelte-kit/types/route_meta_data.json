@@ -2,5 +2,8 @@
 	"/": [],
 	"/api/chat": [
 		"src/routes/api/chat/+server.ts"
+	],
+	"/api/citations": [
+		"src/routes/api/citations/+server.ts"
 	]
 }

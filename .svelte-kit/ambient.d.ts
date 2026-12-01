@@ -99,6 +99,7 @@ declare module '$env/static/private' {
 	export const INIT_CWD: string;
 	export const CHROME_DESKTOP: string;
 	export const STEAM_FRAME_FORCE_CLOSE: string;
+	export const EGL_PLATFORM: string;
 	export const npm_lifecycle_script: string;
 	export const GJS_DEBUG_OUTPUT: string;
 	export const MOZ_GMP_PATH: string;
@@ -131,7 +132,6 @@ declare module '$env/static/private' {
 	export const VSCODE_GIT_ASKPASS_MAIN: string;
 	export const JOURNAL_STREAM: string;
 	export const XDG_DATA_DIRS: string;
-	export const GDK_BACKEND: string;
 	export const npm_config_noproxy: string;
 	export const PATH: string;
 	export const npm_config_node_gyp: string;
@@ -294,6 +294,7 @@ declare module '$env/dynamic/private' {
 		INIT_CWD: string;
 		CHROME_DESKTOP: string;
 		STEAM_FRAME_FORCE_CLOSE: string;
+		EGL_PLATFORM: string;
 		npm_lifecycle_script: string;
 		GJS_DEBUG_OUTPUT: string;
 		MOZ_GMP_PATH: string;
@@ -326,7 +327,6 @@ declare module '$env/dynamic/private' {
 		VSCODE_GIT_ASKPASS_MAIN: string;
 		JOURNAL_STREAM: string;
 		XDG_DATA_DIRS: string;
-		GDK_BACKEND: string;
 		npm_config_noproxy: string;
 		PATH: string;
 		npm_config_node_gyp: string;
