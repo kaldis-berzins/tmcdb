@@ -29,7 +29,7 @@ declare module "$app/types" {
 	type MatcherParam<M> = M extends (param : string) => param is (infer U extends string) ? U : string;
 
 	export interface AppTypes {
-		RouteId(): "/" | "/api" | "/api/chat" | "/api/citations";
+		RouteId(): "/" | "/api" | "/api/chat" | "/api/citations" | "/api/sql";
 		RouteParams(): {
 			
 		};
@@ -37,9 +37,10 @@ declare module "$app/types" {
 			"/": Record<string, never>;
 			"/api": Record<string, never>;
 			"/api/chat": Record<string, never>;
-			"/api/citations": Record<string, never>
+			"/api/citations": Record<string, never>;
+			"/api/sql": Record<string, never>
 		};
-		Pathname(): "/" | "/api/chat" | "/api/citations";
+		Pathname(): "/" | "/api/chat" | "/api/citations" | "/api/sql";
 		ResolvedPathname(): `${"" | `/${string}`}${ReturnType<AppTypes['Pathname']>}`;
 		Asset(): string & {};
 	}

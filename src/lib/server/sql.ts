@@ -1,6 +1,6 @@
 // src/lib/server/sql.ts
 import { withReadOnlyTransaction, QueryValidationError } from './read-only';
-import { serializeRows } from './sql-serialization';
+import { createSqlPagination } from './sql-pagination';
 
 const FORBIDDEN_SQL = [
   /\bset_config\b/i,
@@ -160,25 +160,8 @@ export function validateReadOnlySql(sql: string) {
   return normalized;
 }
 
-export async function runReadOnlySql(sql: string, maxRows = 100) {
-  const validatedSql = validateReadOnlySql(sql);
-  const limit = Number.isFinite(maxRows) ? Math.min(Math.max(Math.floor(maxRows), 1), 500) : 100;
+const pagination = createSqlPagination(validateReadOnlySql, (sql) =>
+  withReadOnlyTransaction((tx) => tx.$queryRawUnsafe<unknown[]>(sql)));
 
-  // Wrap the user/model query so the outer query enforces the final row limit.
-  // This avoids relying entirely on the model to remember LIMIT.
-  const wrappedSql = `
-    SELECT *
-    FROM (
-      ${validatedSql}
-    ) AS llm_query_result
-    LIMIT ${limit + 1}
-  `;
-
-  const rows = await withReadOnlyTransaction((tx) => tx.$queryRawUnsafe<unknown[]>(wrappedSql));
-  return {
-    rows: serializeRows(rows.slice(0, limit)), rowCount: Math.min(rows.length, limit),
-    truncated: rows.length > limit,
-    completeness: 'unknown' as const,
-    limitation: 'This is a SQL result, not a completeness guarantee. The query may contain its own LIMIT.'
-  };
-}
+export const runReadOnlySql = pagination.first;
+export const continueReadOnlySql = pagination.next;

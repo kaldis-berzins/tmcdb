@@ -7,6 +7,7 @@
 
   import CitationSearchResults from '../lib/components/CitationSearchResults.svelte';
   import type { CitationSearchResult, CaseResolution, Authority } from '../lib/citations/types';
+  import { sqlResultLabel, sqlResultHeading } from '$lib/sql-results';
 
   function dataPart(part: unknown): { type: string; data: unknown } | undefined {
     return part && typeof part === 'object' && 'type' in part && 'data' in part ? part as { type: string; data: unknown } : undefined;
@@ -25,13 +26,17 @@
     rows?: SqlRow[];
     error?: string;
     truncated?: boolean;
+    hasMore?: boolean;
+    nextCursor?: string | null;
     limitation?: string;
   };
 
   type RunSqlToolPart = {
     type: 'tool-runSql';
+    toolCallId: string;
     state?: string;
     input?: {
+      title?: string;
       sql?: string;
       maxRows?: number;
     };
@@ -118,40 +123,47 @@
               {@const status = dataPart(part)!.data as { message: string; status: string }}
               <details class="sql-details"><summary>Search status: {status.status}</summary><p>{status.message}</p></details>
             {:else if isRunSqlPart(part)}
-              <details class="tool-result"><summary>Exploratory SQL result</summary>
+              {@const label = sqlResultLabel(message.parts, part.toolCallId)}
+              {@const heading = sqlResultHeading(label?.title ?? (part.input?.title?.trim() || 'SQL query result'), label?.role)}
+              {#snippet queryDetails()}
                 {#if part.input?.sql}
                   <details class="sql-details">
                     <summary>SQL query</summary>
                     <pre>{part.input.sql}</pre>
                   </details>
                 {/if}
+              {/snippet}
 
-                {#if part.state === 'input-streaming' || part.state === 'input-available'}
-                  <p class="tool-status">Running SQL query…</p>
-                {:else if part.state === 'output-available'}
+              <div class="tool-result">
+                {#if part.state === 'output-available' && part.output?.ok}
                   {@const output = part.output}
-
-                  {#if output?.ok}
-                    {@const rows = getRows(output)}
-
-                    {#if output.truncated}<p>Output truncated at {output.rowCount} rows.</p>{/if}
-                    <p class="tool-status">{output.limitation ?? 'Exploratory result; completeness is not established.'}</p>
-                    <SqlResultTable
-                      rows={rows}
-                      columns={getColumns(output)}
-                      caption={`${output.rowCount ?? rows.length} SQL row(s) returned`}
-                    />
-                  {:else}
-                    <div class="sql-error">
-                      SQL error: {output?.error?.trim() || 'Unknown SQL execution error'}
-                    </div>
-                  {/if}
-                {:else if part.state === 'output-error'}
-                  <div class="sql-error">
-                    SQL tool error: {part.errorText?.trim() || 'Unknown SQL tool error'}
+                  {@const rows = getRows(output)}
+                  <SqlResultTable
+                    resultId={part.toolCallId}
+                    rows={rows}
+                    columns={getColumns(output)}
+                    caption={heading}
+                    hasMore={output.hasMore}
+                    nextCursor={output.nextCursor}
+                    truncated={output.truncated}
+                  >
+                    {@render queryDetails()}
+                    <p class="tool-status">{output.limitation ?? 'SQL result; completeness is not established.'}</p>
+                  </SqlResultTable>
+                {:else}
+                  <div class="tool-result-status">
+                    <h3>{heading}</h3>
+                    {@render queryDetails()}
+                    {#if part.state === 'input-streaming' || part.state === 'input-available'}
+                      <p class="tool-status">Running SQL query…</p>
+                    {:else if part.state === 'output-available'}
+                      <div class="sql-error">SQL error: {part.output?.error?.trim() || 'Unknown SQL execution error'}</div>
+                    {:else if part.state === 'output-error'}
+                      <div class="sql-error">SQL tool error: {part.errorText?.trim() || 'Unknown SQL tool error'}</div>
+                    {/if}
                   </div>
                 {/if}
-              </details>
+              </div>
             {/if}
           {/each}
         </div>
@@ -168,7 +180,7 @@
     {/if}
 
     {#if interrupted && chat.status !== 'streaming' && chat.status !== 'submitted'}
-      <p role="status">Response stopped. Displayed results remain available; search completion is unconfirmed. Use Continue search where available.</p>
+      <p role="status">Response stopped. Displayed results remain available; search completion is unconfirmed. Use Load more where available.</p>
     {/if}
 
     {#if chat.error}
@@ -277,6 +289,17 @@
 
   .tool-result {
     margin-top: 0.75rem;
+  }
+
+  .tool-result-status {
+    padding: 0.75rem;
+    border: 1px solid #4b5563;
+    border-radius: 0.6rem;
+  }
+
+  .tool-result-status h3 {
+    margin: 0;
+    font-size: 1rem;
   }
 
   .sql-details {

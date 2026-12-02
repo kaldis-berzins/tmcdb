@@ -5,5 +5,8 @@
 	],
 	"/api/citations": [
 		"src/routes/api/citations/+server.ts"
+	],
+	"/api/sql": [
+		"src/routes/api/sql/+server.ts"
 	]
 }

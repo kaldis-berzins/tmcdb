@@ -8,7 +8,8 @@ Important:
 - Tables are PascalCase and must be quoted, e.g. "Decision".
 - Columns like "sourceKey", "caseNumber", "badFaithOutcome" must be quoted.
 - Generate read-only SQL only.
-- Prefer LIMIT 50 unless the user explicitly asks for counts or aggregates.
+- Use runSql.maxRows for the initial page size (usually 50). The table can load subsequent pages. Add a SQL LIMIT only when the user requests a fixed-size sample or top N results; it caps the entire result, including later pages.
+- Use a deterministic ORDER BY with unique tie-breakers for paginated SQL, such as date DESC NULLS LAST, sourceKey. For joins, include the joined row keys too.
 - For general text discovery, use ILIKE. Incoming citation searches use resolveCase and findCitingDecisions; never use wildcard fragments to identify a cited authority.
 - Dates are stored in "Decision"."date".
 - If joining factor data, use "DecisionFactor" and "Factor".
@@ -141,8 +142,7 @@ FROM "Decision" d
 JOIN "DecisionFactor" df ON df."decisionId" = d."id"
 JOIN "Factor" f ON f."id" = df."factorId"
 WHERE f."id" = 'C2'
-ORDER BY d."date" DESC
-LIMIT 50
+ORDER BY d."date" DESC NULLS LAST, d."sourceKey"
 
 Count outcomes by factor:
 
@@ -170,8 +170,7 @@ SELECT
   LEFT(d."text", 1000) AS "textSnippet"
 FROM "Decision" d
 WHERE d."text" ILIKE '%intention to block%'
-ORDER BY d."date" DESC
-LIMIT 20
+ORDER BY d."date" DESC NULLS LAST, d."sourceKey"
 
 For incoming citations, use resolveCase and findCitingDecisions. The following resolved-only SQL is illustrative and incomplete; it omits unresolved citations and must not be used to answer an incoming citation search:
 
@@ -187,8 +186,7 @@ FROM "Citation" c
 JOIN "Decision" d ON d."id" = c."citingDecisionId"
 JOIN "Decision" cited ON cited."id" = c."citedDecisionId"
 WHERE cited."caseNumber" = 'T-33/11'
-ORDER BY d."date" DESC NULLS LAST
-LIMIT 50
+ORDER BY d."date" DESC NULLS LAST, d."sourceKey"
 
 Find the cases cited by a specific decision:
 
@@ -206,8 +204,7 @@ FROM "Citation" c
 JOIN "Decision" d ON d."id" = c."citingDecisionId"
 LEFT JOIN "Decision" cited ON cited."id" = c."citedDecisionId"
 WHERE d."caseNumber" = 'R1367/2025-1'
-ORDER BY cited."caseNumber" NULLS LAST, c."citedReference" NULLS LAST
-LIMIT 50
+ORDER BY cited."caseNumber" NULLS LAST, c."citedReference" NULLS LAST, c."id"
 
 Find the most cited decisions:
 
@@ -230,8 +227,7 @@ GROUP BY
   cited."institution",
   cited."badFaithOutcome",
   cited."url"
-ORDER BY "citingDecisionCount" DESC, "citationMentionCount" DESC
-LIMIT 50
+ORDER BY "citingDecisionCount" DESC, "citationMentionCount" DESC, cited."sourceKey"
 
 Find the most frequently cited unresolved references:
 
@@ -243,6 +239,5 @@ FROM "Citation" c
 WHERE c."citedDecisionId" IS NULL
   AND c."citedReference" IS NOT NULL
 GROUP BY c."citedReference"
-ORDER BY "citingDecisionCount" DESC, "citationMentionCount" DESC
-LIMIT 50
+ORDER BY "citingDecisionCount" DESC, "citationMentionCount" DESC, c."citedReference"
 `;

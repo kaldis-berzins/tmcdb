@@ -1,260 +1,74 @@
-<!-- src/lib/components/SqlResultTable.svelte -->
 <script lang="ts">
-  import ExpandableTableCell from './ExpandableTableCell.svelte';
+  import { untrack, type Snippet } from 'svelte';
+  import ResultDataGrid from './ResultDataGrid.svelte';
+  import SqlResultCell from './SqlResultCell.svelte';
+  import { columnKey, orderColumns, sqlGridRows } from '../table-data';
 
-  export let rows: Record<string, unknown>[] = [];
-  export let columns: string[] | undefined = undefined;
-  export let caption: string | undefined = undefined;
+  let { resultId, rows = [], columns, caption, children, hasMore, nextCursor, truncated = false }: {
+    resultId: string;
+    rows?: Record<string, unknown>[];
+    columns?: string[] | undefined;
+    caption?: string | undefined;
+    children?: Snippet | undefined;
+    hasMore?: boolean | undefined;
+    nextCursor?: string | null | undefined;
+    truncated?: boolean | undefined;
+  } = $props();
 
-  let popupValue = '';
-  let popupOpen = false;
+  // Chat clones tool outputs while streaming. Only a new tool result resets local pages.
+  const sourceId = $derived(resultId);
+  const initial = $derived.by(() => ({ id: sourceId, ...untrack(() => ({ rows, columns, hasMore, nextCursor })) }));
 
-  function columnKey(column: string) {
-    return column.replace(/[^a-z0-9]/gi, '').toLowerCase();
-  }
+  let shownRows = $state(untrack(() => rows));
+  let more = $state(untrack(() => hasMore));
+  let cursor = $state(untrack(() => nextCursor));
+  let loading = $state(false);
+  let error = $state('');
+  let request: AbortController | null = null;
+  $effect(() => {
+    shownRows = initial.rows;
+    more = initial.hasMore;
+    cursor = initial.nextCursor;
+    loading = false;
+    error = '';
+    return () => { request?.abort(); request = null; };
+  });
 
-  function orderColumns(columns: string[]) {
-    const displayColumns = columns;
-    const priorityGroups = [
-      ['url', 'decisionurl'],
-      ['trademarkname'],
-      ['casenumber']
-    ];
-
-    const prioritized = priorityGroups.flatMap((keys) =>
-      displayColumns.filter((column) => keys.includes(columnKey(column)))
-    );
-    const prioritizedColumns = new Set(prioritized);
-
-    return [...prioritized, ...displayColumns.filter((column) => !prioritizedColumns.has(column))];
-  }
-
-  $: visibleColumns = orderColumns(
-    columns && columns.length > 0
-      ? columns
-      : rows[0]
-        ? Object.keys(rows[0])
-        : []
-  );
-
-  function formatValue(value: unknown) {
-    if (value === null || value === undefined) return '';
-
-    if (typeof value === 'object') {
-      return JSON.stringify(value);
-    }
-
-    return String(value);
-  }
-
-  function getDecisionUrl(column: string, value: unknown): string | undefined {
-    if (!['url', 'decisionurl'].includes(columnKey(column)) || typeof value !== 'string') {
-      return undefined;
-    }
-
+  async function loadMore() {
+    if (!more || !cursor || loading) return;
+    const controller = request = new AbortController();
+    loading = true;
+    error = '';
     try {
-      const url = new URL(value);
-      return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined;
-    } catch {
-      return undefined;
+      const response = await fetch('/api/sql', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cursor }), signal: controller.signal });
+      const next = await response.json();
+      if (request !== controller) return;
+      if (!response.ok || !next.ok) throw new Error(next.error ?? 'Unable to load more rows.');
+      shownRows = [...shownRows, ...next.rows];
+      more = next.hasMore;
+      cursor = next.nextCursor;
+    } catch (cause) {
+      if (request === controller) error = cause instanceof Error ? cause.message : 'Unable to load more rows.';
+    } finally {
+      if (request === controller) { loading = false; request = null; }
     }
   }
 
-  function openTextPopup(value: string) {
-    popupValue = value;
-    popupOpen = true;
-  }
-
-  function closeTextPopup() {
-    popupOpen = false;
-  }
+  const visibleColumns = $derived(orderColumns(initial.columns?.length ? initial.columns : Object.keys(initial.rows[0] ?? {})));
+  const gridColumns = $derived(visibleColumns.map((column, index) => ({
+    id: `column${index}`,
+    header: column,
+    width: ['url', 'decisionurl'].includes(columnKey(column)) ? 100
+      : /evidence|text|passage|snippet/i.test(column) ? 360 : 180,
+    resize: true,
+    cell: SqlResultCell,
+    link: ['url', 'decisionurl'].includes(columnKey(column))
+  })));
+  const data = $derived(sqlGridRows(shownRows, visibleColumns));
+  const paginationNote = $derived(more && cursor ? 'More rows available.' : more || (more === undefined && truncated)
+    ? 'This result was truncated. Run the query again to enable loading more rows.'
+    : more === false ? 'All query rows loaded.' : undefined);
 </script>
 
-{#if rows.length === 0}
-  <p>No rows returned.</p>
-{:else}
-  <div class="table-wrapper">
-    <table>
-      {#if caption}
-        <caption>{caption}</caption>
-      {/if}
-
-      <thead>
-        <tr>
-          {#each visibleColumns as column}
-            <th>{column}</th>
-          {/each}
-        </tr>
-      </thead>
-
-      <tbody>
-        {#each rows as row}
-          <tr>
-            {#each visibleColumns as column}
-              {@const decisionUrl = getDecisionUrl(column, row[column])}
-              <td>
-                {#if decisionUrl}
-                  <a
-                    class="decision-link"
-                    href={decisionUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label="Open decision"
-                    title="Open decision"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M14 3h7v7m0-7-10 10" />
-                      <path d="M11 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-5" />
-                    </svg>
-                  </a>
-                {:else}
-                  <ExpandableTableCell
-                    value={formatValue(row[column])}
-                    on:open={(event) => openTextPopup(event.detail.value)}
-                  />
-                {/if}
-              </td>
-            {/each}
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-  </div>
-
-  {#if popupOpen}
-    <div class="text-popup-layer">
-      <button
-        class="text-popup-backdrop"
-        type="button"
-        aria-label="Close full text popup"
-        on:click={closeTextPopup}
-      ></button>
-
-      <div
-        class="text-popup"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Full cell text"
-        tabindex="-1"
-      >
-        <button class="close-popup" type="button" on:click={closeTextPopup}>Close</button>
-        <pre>{popupValue}</pre>
-      </div>
-    </div>
-  {/if}
-{/if}
-
-<style>
-  .table-wrapper {
-    max-width: 100%;
-    max-height: min(60vh, 32rem);
-    overflow: auto;
-    overscroll-behavior: contain;
-    margin: 1rem 0;
-  }
-
-  table {
-    border-collapse: collapse;
-    width: 100%;
-    font-size: 0.9rem;
-  }
-
-  th,
-  td {
-    border: 1px solid #374151;
-    padding: 0.5rem;
-    vertical-align: top;
-  }
-
-  th {
-    background: #374151;
-    text-align: left;
-  }
-
-  .decision-link {
-    display: inline-flex;
-    padding: 0.25rem;
-    color: #a5b4fc;
-    border-radius: 0.25rem;
-  }
-
-  .decision-link:hover,
-  .decision-link:focus-visible {
-    color: #c7d2fe;
-    background: #312e81;
-  }
-
-  .decision-link svg {
-    width: 1rem;
-    height: 1rem;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .text-popup-layer {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1.5rem;
-  }
-
-  .text-popup-backdrop {
-    position: absolute;
-    inset: 0;
-    border: 0;
-    background: rgb(3 7 18 / 0.72);
-    cursor: pointer;
-  }
-
-  .text-popup {
-    position: relative;
-    width: min(42rem, 100%);
-    max-height: min(75vh, 48rem);
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    padding: 1rem;
-    border: 1px solid #374151;
-    border-radius: 0.75rem;
-    background: #111827;
-    box-shadow: 0 24px 80px rgb(0 0 0 / 0.45);
-  }
-
-  .text-popup pre {
-    margin: 0;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-    overflow-wrap: anywhere;
-    font: inherit;
-    color: #e5e7eb;
-  }
-
-  .close-popup {
-    align-self: flex-end;
-    border: 1px solid #4b5563;
-    border-radius: 0.5rem;
-    background: #1f2937;
-    color: #e5e7eb;
-    padding: 0.45rem 0.75rem;
-    cursor: pointer;
-    font: inherit;
-  }
-
-  .close-popup:hover,
-  .close-popup:focus-visible {
-    background: #374151;
-  }
-
-  caption {
-    text-align: left;
-    font-weight: 600;
-    margin-bottom: 0.5rem;
-  }
-</style>
+<ResultDataGrid {data} columns={gridColumns} {caption} {children} fileName="sql-results"
+  hasMore={more} {loading} loadError={error} onLoadMore={cursor ? loadMore : undefined} {paginationNote} />

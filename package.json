@@ -47,6 +47,7 @@
     "@ai-sdk/svelte": "^5.0.37",
     "@prisma/adapter-pg": "^7.7.0",
     "@prisma/client": "^7.7.0",
+    "@svar-ui/svelte-grid": "^2.7.7",
     "ai": "^7.0.37",
     "dotenv": "^17.4.2",
     "mammoth": "^1.12.0",

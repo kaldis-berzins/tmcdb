@@ -8,8 +8,9 @@ import { findCitingDecisions } from './citation-search';
 import { citationSummary, mergeCitationPages } from '../citations/presentation';
 import type { CitationSearchResult, CaseResolution } from '../citations/types';
 import { DATABASE_SCHEMA_PROMPT } from './db-schema-prompt';
+import { reviewSqlLabels, sqlTitleSchema } from './sql-labels';
 
-export async function createChatResponse(request: Request, model: LanguageModel = openai('gpt-5.5')) {
+export async function createChatResponse(request: Request, model: LanguageModel = openai('gpt-5.5'), runSql = runReadOnlySql) {
   const { messages } = await request.json();
   const latestUser = [...messages].reverse().find((message) => message.role === 'user');
   const userText = latestUser?.parts?.filter((part: { type: string }) => part.type === 'text').map((part: { text: string }) => part.text).join(' ') ?? '';
@@ -36,6 +37,8 @@ export async function createChatResponse(request: Request, model: LanguageModel 
   let sqlSuccesses = 0;
   let streamFailed = false;
   let finalText = '';
+  let labelReviewFailed = false;
+  const sqlResults = new Map<string, { ok: boolean }>();
   let citationWorkflow = /\b(cit(?:e[sd]?|ing|ations?))\b/i.test(userText) && (userResolution.candidates.length > 0 || /\b(?:decisions?|cases?)\b.*\bcit(?:e[sd]?|ing)\b|\bcitations? (?:to|of)\b/i.test(userText));
   const failures = new Map<string, string>();
   const attempts = new Map<string, number>();
@@ -60,17 +63,19 @@ export async function createChatResponse(request: Request, model: LanguageModel 
         }
       }
       try {
+        const modelMessages = await convertToModelMessages(messages);
         const result = streamText({
           model,
           abortSignal: request.signal,
           system: `You are a legal database research assistant for an EUIPO trademark cancellation database.
 For questions about decisions citing a named authority, call resolveCase with the user's wording, then findCitingDecisions with the returned key. Never substitute another case or use runSql to bypass an ambiguous or unresolved identity. Ask the user to choose if resolution is ambiguous. Keep the selected authority fixed across retries.
 For other analytical questions, use read-only runSql with quoted PostgreSQL identifiers and the supplied schema. Never invent decisions, identifiers, dates, URLs or outcomes. Include sourceKey, caseNumber, date, institution and d."url" AS "decisionUrl" for individual decisions.
+Give every runSql call a concise title describing what you are looking for with that query, such as "Identify factor I2" or "Find five recent decisions with evidence for factor I2". Do not pre-label a query as exploratory or final: table titles and roles are reviewed after the answer, using the actual results.
 Citation results distinguish verified decisions from case-only candidates. Never count the latter as citations to a particular judgment. Only total is an exhaustive verified count for the completed stored-collection search. hasMore means continuation is needed. For requests for all, continue with nextCursor within the tool budget; otherwise explicitly state that the user can continue in the results panel.
 A timeout is an incomplete check, not an empty result. Retry an identical citation target/cursor at most once; never broaden it to make a query succeed. Correct syntax errors when appropriate. State unresolved failures. Generic SQL completeness is always unknown, including when rows are fewer than the outer cap.
 Do not render result tables in Markdown or plain text: the application displays them. Give a concise final explanation of verified results, uncertainty, pagination and corpus coverage. If tools are unavailable, summarize the available state and missing checks. For evidence, return passages surrounding the match; document openings are not citation evidence.
 ${DATABASE_SCHEMA_PROMPT}`,
-          messages: await convertToModelMessages(messages),
+          messages: modelMessages,
           tools: {
             resolveCase: tool({
               description: 'Resolve an authority name, complete case number or ECLI. Ambiguity requires user selection; a name fragment is not proof.',
@@ -98,13 +103,17 @@ ${DATABASE_SCHEMA_PROMPT}`,
             }),
             runSql: tool({
               description: 'Read-only PostgreSQL SELECT/WITH for general analysis. Use the dedicated tools for incoming citation searches.',
-              inputSchema: z.object({ sql: z.string(), maxRows: z.number().int().min(1).max(500).default(100) }),
-              execute: ({ sql, maxRows }) => execute('sql:' + sql, async () => {
-                if (citationWorkflow) throw new QueryValidationError('Use the dedicated citation workflow for this search.');
-                const output = await runReadOnlySql(sql, maxRows);
-                sqlSuccesses++;
-                return { ok: true, ...output };
-              })
+              inputSchema: z.object({ title: sqlTitleSchema.describe('What this query is looking for; a concise user-facing table title.'), sql: z.string(), maxRows: z.number().int().min(1).max(500).default(100) }),
+              execute: async ({ title, sql, maxRows }, { toolCallId }) => {
+                const output = await execute('sql:' + sql, async () => {
+                  if (citationWorkflow) throw new QueryValidationError('Use the dedicated citation workflow for this search.');
+                  const rows = await runSql(sql, maxRows);
+                  sqlSuccesses++;
+                  return { ok: true, ...rows };
+                });
+                sqlResults.set(toolCallId, { ok: output.ok });
+                return { ...output, resultId: toolCallId, title };
+              }
             })
           },
           prepareStep: ({ stepNumber }) => {
@@ -136,6 +145,16 @@ ${DATABASE_SCHEMA_PROMPT}`,
           for (const id of openTexts) writer.write({ type: 'text-end', id });
           reader.releaseLock();
         }
+        if (sqlResults.size && !streamFailed && !request.signal.aborted) {
+          try {
+            const researchMessages = (await result.steps).flatMap((step) => step.response.messages);
+            const labels = await reviewSqlLabels(model, [...modelMessages, ...researchMessages], sqlResults, request.signal);
+            for (const label of labels) writer.write({ type: 'data-sql-result-label', id: label.resultId, data: label });
+          } catch {
+            labelReviewFailed = true;
+            console.error('chat_sql_label_review_failure', { results: sqlResults.size });
+          }
+        }
       } catch {
         streamFailed = true;
         console.error('chat_generation_failure', { modelSteps, toolCalls });
@@ -145,7 +164,7 @@ ${DATABASE_SCHEMA_PROMPT}`,
         : resolution ? resolution.status === 'resolved' ? 'The authority was resolved, but its citation search was not completed.' : resolution.explanation
         : sqlSuccesses ? `${sqlSuccesses} SQL query result(s) available. Exhaustiveness has not been established.`
         : 'No database search was completed.';
-      const message = `${summary}${outstanding.length ? ' Unresolved checks: ' + [...new Set(outstanding)].join(' ') : ''}${streamFailed ? ' Response generation was interrupted; the displayed results remain available.' : ''}`;
+      const message = `${summary}${outstanding.length ? ' Unresolved checks: ' + [...new Set(outstanding)].join(' ') : ''}${streamFailed ? ' Response generation was interrupted; the displayed results remain available.' : ''}${labelReviewFailed ? ' Table labels could not be reviewed; query-purpose titles are shown.' : ''}`;
       writer.write({ type: 'data-search-status', id: 'search-status', data: { message, status: outstanding.length || streamFailed ? accumulated || sqlSuccesses ? 'partial' : 'failed' : accumulated?.status ?? (resolution?.status === 'resolved' ? 'partial' : resolution?.status) ?? 'finished' } });
       if (!finalText.trim() || streamFailed) {
         writer.write({ type: 'text-start', id: 'fallback-summary' });
