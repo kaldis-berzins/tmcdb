@@ -43,7 +43,19 @@ The browser retains the complete result. The AI receives the total row count, co
 
 Citation questions about a named authority first use `resolveCase`. Ambiguous names require user selection; unknown names require an identifier. Once resolved, citation matching, evidence retrieval and aggregation use `runSql` and the same tables, exports and model previews as other queries. SQL citation matches are not automatically verified: the assistant must distinguish stored links, document evidence and docket-only candidates, and explain search coverage.
 
+A structured intent-classification call decides whether each request needs authority resolution, using the current question, previous user question and preceding authority state. Words such as “citing” alone do not trigger resolution: conduct/factor questions, legislative provisions and general citation statistics go directly to SQL and charts. New authority names must be quoted from the user's message and are resolved deterministically; numbered choices need no classification call. Follow-ups retain the applicable authority, while topic changes and corrections clear it. Unresolved names show a clarification directly, without a model response claiming the SQL tools are unavailable. Routing failures are reported separately and do not run a query.
+
 Run SQL and model-context tests with `node --import tsx/esm --test src/lib/server/sql-results.test.ts src/lib/sql-model-output.test.ts src/lib/server/chat.test.ts`. With the dev server running, `node scripts/table_pagination.test.mjs` checks complete SQL results, CSV exports and follow-up history; `node scripts/authority_search.test.mjs` checks authority selection followed by ordinary SQL tables.
+
+Routing tests: `node --import tsx/esm src/lib/server/authority-routing.test.ts`. With the dev server running, `node --import tsx/esm scripts/authority_routing.test.ts` checks authority clarification followed by a topic correction and a chart, using the actual chat stream handler with mocked model/database responses.
+
+## AI charts
+
+The assistant can create Vega-Lite charts automatically for analytical questions or on request, for example “Plot decisions by year”, “Show the outcome proportions as a pie chart”, or “Chart that table”. Supported views are bar, line, area, scatter, pie, histogram and heatmap, with tooltips and PNG/SVG downloads. The source SQL table remains available.
+
+`createChart` references a successful SQL result by ID and supplies validated encodings. The browser binds every returned row, including when charting a previous message; the AI's bounded preview is never the chart's dataset. SQL filters and explicit limits still determine scope. Empty, truncated or missing results cannot be charted. Invalid numeric/date values are omitted with a visible count; numeric strings from PostgreSQL aggregates are supported. Complex calculations and distinct counts belong in SQL. Charts accept no model-supplied values, remote data URLs or arbitrary expressions.
+
+Run `node --import tsx/esm --test src/lib/charts.test.ts src/lib/server/chat.test.ts` for chart data and tool tests. With the dev server running, `node scripts/charts.test.mjs` checks full-result plotting, follow-up charts, rendering, tooltips and exports. Set `TABLE_TEST_URL` if the server is not at `http://127.0.0.1:5173/`.
 
 ## Data import and processing scripts
 

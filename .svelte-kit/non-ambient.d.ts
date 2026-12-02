@@ -40,7 +40,7 @@ declare module "$app/types" {
 			"/api/citations": Record<string, never>;
 			"/api/sql": Record<string, never>
 		};
-		Pathname(): "/" | "/api/chat" | "/api/citations" | "/api/sql";
+		Pathname(): "/" | "/api/chat";
 		ResolvedPathname(): `${"" | `/${string}`}${ReturnType<AppTypes['Pathname']>}`;
 		Asset(): string & {};
 	}

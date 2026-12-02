@@ -4,6 +4,8 @@
   import { DefaultChatTransport } from 'ai';
   import MarkdownText from '$lib/components/MarkdownText.svelte';
   import SqlResultTable from '../lib/components/SQLResultTable.svelte';
+  import SQLResultChart from '$lib/components/SQLResultChart.svelte';
+  import { chartSources, type ChartDefinition } from '$lib/charts';
 
   import type { CaseResolution, Authority } from '../lib/citations/types';
   import { sqlResultLabel, sqlResultHeading } from '$lib/sql-results';
@@ -50,6 +52,17 @@
     );
   }
 
+  type ChartToolPart = {
+    type: 'tool-createChart';
+    toolCallId: string;
+    state?: string;
+    output?: { ok: boolean; chart?: ChartDefinition; error?: string };
+    errorText?: string;
+  };
+  function isChartPart(part: unknown): part is ChartToolPart {
+    return !!part && typeof part === 'object' && 'type' in part && part.type === 'tool-createChart';
+  }
+
   function getRows(output: RunSqlOutput | undefined): SqlRow[] {
     return Array.isArray(output?.rows) ? output.rows : [];
   }
@@ -66,6 +79,7 @@
       })
     })
   });
+  const sources = $derived(chartSources(chat.messages));
 
   let input = $state('');
   let interrupted = $state(false);
@@ -120,6 +134,16 @@
             {:else if dataPart(part)?.type === 'data-search-status'}
               {@const status = dataPart(part)!.data as { message: string; status: string }}
               <details class="sql-details"><summary>Search status: {status.status}</summary><p>{status.message}</p></details>
+            {:else if isChartPart(part)}
+              {#if part.state === 'output-available' && part.output?.ok && part.output.chart}
+                {#key part.toolCallId}
+                  <SQLResultChart chart={part.output.chart} source={sources.get(part.output.chart.resultId)} />
+                {/key}
+              {:else if part.state === 'output-error' || part.state === 'output-available'}
+                <p class="sql-error">Chart error: {part.output?.error || part.errorText || 'Unable to create this chart.'}</p>
+              {:else}
+                <p class="tool-status">Preparing chart…</p>
+              {/if}
             {:else if isRunSqlPart(part)}
               {@const label = sqlResultLabel(message.parts, part.toolCallId)}
               {@const heading = sqlResultHeading(label?.title ?? (part.input?.title?.trim() || 'SQL query result'), label?.role)}

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { MockLanguageModelV4 } from 'ai/test';
 import { simulateReadableStream } from 'ai';
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider';
-import { createChatResponse } from './chat';
+import { createChatResponse as createRoutedChatResponse } from './chat';
+import { authorityRoutingContext, routeAuthorityRequest, type AuthorityIntent } from './authority-routing';
 import type { SqlResultLabel } from '../sql-results';
 import { compactSqlMessages, SQL_MODEL_MAX_ROWS } from '../sql-model-output';
 import type { UIMessage } from 'ai';
 import { resolveCase } from '../citations/authorities';
+import type { ChartDefinition } from '../charts';
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };
 const request = (text: string) => new Request('http://localhost/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: [{ id: 'user', role: 'user', parts: [{ type: 'text', text }] }] }) });
@@ -15,9 +17,108 @@ function stream(chunks: LanguageModelV4StreamPart[]) { return { stream: simulate
 const finish = (tools = false): LanguageModelV4StreamPart => ({ type: 'finish', usage, finishReason: { unified: tools ? 'tool-calls' : 'stop', raw: tools ? 'tool_calls' : 'stop' } });
 const sqlOutput = (rows: Record<string, string>[]) => ({ rows, rowCount: rows.length, columns: Object.keys(rows[0] ?? {}), completeness: 'unknown' as const, limitation: 'The query may contain its own LIMIT.' });
 const labelResponse = (labels: SqlResultLabel[]) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ labels }) }], usage, finishReason: { unified: 'stop' as const, raw: 'stop' }, warnings: [] });
+const chart: ChartDefinition = { resultId: 'all', title: 'Decisions by outcome', mark: 'bar', x: { field: 'outcome', type: 'nominal' }, y: { aggregate: 'count', type: 'quantitative' } };
 function events(body: string) {
   return body.split('\n').filter((line) => line.startsWith('data: {')).map((line) => JSON.parse(line.slice(6)));
 }
+
+// Keep research/label-review fixtures independent of the classifier's separate model call.
+// The real routing function still grounds and resolves these simulated classifier decisions.
+function createChatResponse(request: Request, model: MockLanguageModelV4, runSql?: Parameters<typeof createRoutedChatResponse>[2]) {
+  return createRoutedChatResponse(request, model, runSql, async (_model, messages, signal) => {
+    const { userText } = authorityRoutingContext(messages);
+    const target = ['UnconfiguredParty', 'Raimund', 'CeramTec', 'Lindt'].find((name) => userText.includes(name));
+    const followsPrevious = ['Group those decisions by year', 'Find decisions citing it'].includes(userText);
+    const intent: AuthorityIntent = { kind: target ? 'new_authority' : followsPrevious ? 'previous_authority' : 'database', target: target ?? null, question: null };
+    const router = new MockLanguageModelV4({ doGenerate: async () => ({ ...labelResponse([]), content: [{ type: 'text', text: JSON.stringify(intent) }] }) });
+    return routeAuthorityRequest(router, messages, signal);
+  });
+}
+
+test('the repeated-filing request uses catalog lookup, SQL and charts through the default router', async () => {
+  let generations = 0;
+  let calls = 0;
+  const yearlyChart = { resultId: 'yearly', title: 'Repeated filing by year', mark: 'bar', x: { field: 'year', type: 'ordinal' }, y: { field: 'decisionCount', type: 'quantitative' } };
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => ++generations === 1
+      ? { ...labelResponse([]), content: [{ type: 'text', text: JSON.stringify({ kind: 'database', target: null, question: null }) }] }
+      : labelResponse([{ resultId: 'catalog', title: 'Matching factors', role: 'supporting' }, { resultId: 'yearly', title: 'Decisions by year', role: 'final' }]),
+    doStream: async (options) => {
+      assert.deepEqual(options.tools?.map((entry) => entry.name), ['runSql', 'createChart']);
+      calls++;
+      if (calls <= 2) return stream([{ type: 'tool-call', toolCallId: calls === 1 ? 'catalog' : 'yearly', toolName: 'runSql', input: JSON.stringify({ title: calls === 1 ? 'Check factor catalog' : 'Count decisions by year', sql: calls === 1 ? 'SELECT factors' : 'SELECT yearly' }) }, finish(true)]);
+      if (calls === 3) return stream([{ type: 'tool-call', toolCallId: 'chart', toolName: 'createChart', input: JSON.stringify(yearlyChart) }, finish(true)]);
+      return stream([finish()]);
+    }
+  });
+  const queries: string[] = [];
+  const body = await (await createRoutedChatResponse(request('ncidents of case citing repeated filing behavior by year chart please'), model, async (sql) => {
+    queries.push(sql);
+    return sqlOutput(sql === 'SELECT factors' ? [{ id: 'C4', label: 'Re-filing strategy' }] : [{ year: '2024', decisionCount: '12' }]);
+  })).text();
+  assert.deepEqual(queries, ['SELECT factors', 'SELECT yearly']);
+  assert.doesNotMatch(body, /data-case-resolution|No verified alias|tools.*unavailable/);
+  assert.equal(events(body).find((event) => event.toolCallId === 'chart' && event.type === 'tool-output-available').output.ok, true);
+  assert.equal(events(body).find((event) => event.type === 'data-search-status').data.status, 'finished');
+  assert.match(JSON.stringify(model.doGenerateCalls[0]!.prompt), /repeated filing behavior/);
+});
+
+test('routing failure is explicit and never masquerades as missing database tools', async () => {
+  const model = new MockLanguageModelV4({ doGenerate: async () => { throw new Error('routing unavailable'); } });
+  const body = await (await createRoutedChatResponse(request('Chart decisions by year'), model)).text();
+  assert.match(body, /could not determine the search type/);
+  assert.doesNotMatch(body, /No verified alias|tools.*unavailable/);
+  assert.equal(model.doStreamCalls.length, 0);
+});
+
+test('AI chart creation references complete SQL data without copying the model preview', async () => {
+  let calls = 0;
+  const rows = Array.from({ length: 2541 }, (_, i) => ({ outcome: i < 100 ? 'Preview' : 'Beyond preview' }));
+  const model = new MockLanguageModelV4({
+    doStream: async () => ++calls === 1
+      ? stream([{ type: 'tool-call', toolCallId: 'all', toolName: 'runSql', input: JSON.stringify({ title: 'All decisions', sql: 'SELECT outcome' }) }, finish(true)])
+      : calls === 2 ? stream([{ type: 'tool-call', toolCallId: 'chart', toolName: 'createChart', input: JSON.stringify(chart) }, finish(true)]) : stream([finish()]),
+    doGenerate: async () => labelResponse([{ resultId: 'all', title: 'All decisions', role: 'final' }])
+  });
+  const body = await (await createChatResponse(request('Plot outcomes for all decisions'), model, async () => sqlOutput(rows))).text();
+  const outputs = events(body).filter((event) => event.type === 'tool-output-available');
+  assert.equal(outputs[0].output.rows.length, 2541);
+  assert.deepEqual(outputs[1].output.chart, chart);
+  assert.equal(outputs[1].output.rowCount, 2541);
+  assert.equal(outputs[1].output.rows, undefined);
+  const chartTool = model.doStreamCalls[0]!.tools?.find((tool) => tool.name === 'createChart');
+  assert.ok(chartTool?.type === 'function');
+  assert.equal(chartTool.strict, false);
+  assert.doesNotMatch(JSON.stringify(model.doStreamCalls[1]!.prompt), /Beyond preview/);
+  assert.match(body, /1 chart\(s\) configured/);
+});
+
+test('charts can refer to a previous result even when follow-up history is compacted', async () => {
+  const messages: UIMessage[] = [
+    { id: 'result', role: 'assistant', parts: [{ type: 'tool-runSql', toolCallId: 'all', state: 'output-available', input: { title: 'Outcomes', sql: 'SELECT outcome' }, output: { ok: true, resultId: 'all', ...sqlOutput(Array.from({ length: 2541 }, () => ({ outcome: 'Granted' }))) } }] },
+    { id: 'followup', role: 'user', parts: [{ type: 'text', text: 'Chart that table' }] }
+  ];
+  let calls = 0;
+  const model = new MockLanguageModelV4({ doStream: async () => ++calls === 1
+    ? stream([{ type: 'tool-call', toolCallId: 'chart', toolName: 'createChart', input: JSON.stringify(chart) }, finish(true)]) : stream([finish()]) });
+  const input = new Request('http://localhost/api/chat', { method: 'POST', body: JSON.stringify({ messages: compactSqlMessages(messages) }) });
+  const body = await (await createChatResponse(input, model, async () => { throw new Error('A new query was not needed'); })).text();
+  const output = events(body).find((event) => event.type === 'tool-output-available').output;
+  assert.equal(output.ok, true);
+  assert.equal(output.rowCount, 2541);
+  assert.equal(output.chart.resultId, 'all');
+  assert.match(body, /previous SQL results/);
+});
+
+test('chart tool rejects an invented result instead of plotting supplied or guessed values', async () => {
+  let calls = 0;
+  const model = new MockLanguageModelV4({ doStream: async () => ++calls === 1
+    ? stream([{ type: 'tool-call', toolCallId: 'chart', toolName: 'createChart', input: JSON.stringify(chart) }, finish(true)]) : stream([finish()]) });
+  const body = await (await createChatResponse(request('Plot outcomes'), model)).text();
+  const output = events(body).find((event) => event.type === 'tool-output-available').output;
+  assert.equal(output.ok, false);
+  assert.match(output.error, /successful SQL query/);
+});
 
 test('tool exhaustion reserves a tools-disabled final step and produces a fallback', async () => {
   let calls = 0;
@@ -52,6 +153,8 @@ test('the model cannot silently choose one of the ambiguous Raimund authorities'
   assert.match(body, /"status":"ambiguous"/);
   assert.match(body, /C-425\/16/);
   assert.match(body, /T-56\/15/);
+  assert.equal(model.doStreamCalls.length, 0, 'Unresolved authority choices are shown directly, without a tools-disabled model answer');
+  assert.equal(events(body).filter((event) => event.type === 'start').length, 1);
 });
 
 test('a model-supplied identifier cannot replace an unknown requested name', async () => {
@@ -64,6 +167,7 @@ test('a model-supplied identifier cannot replace an unknown requested name', asy
   assert.match(body, /"status":"unresolved"/);
   assert.match(body, /Supply a complete case number or ECLI/);
   assert.doesNotMatch(body, /data-citation-result/);
+  assert.equal(model.doStreamCalls.length, 0);
 });
 
 test('an explicit numbered reply selects the previously offered authority', async () => {
