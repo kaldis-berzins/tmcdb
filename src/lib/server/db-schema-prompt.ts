@@ -8,9 +8,10 @@ Important:
 - Tables are PascalCase and must be quoted, e.g. "Decision".
 - Columns like "sourceKey", "caseNumber", "badFaithOutcome" must be quoted.
 - Generate read-only SQL only.
-- Use runSql.maxRows for the initial page size (usually 50). The table can load subsequent pages. Add a SQL LIMIT only when the user requests a fixed-size sample or top N results; it caps the entire result, including later pages.
-- Use a deterministic ORDER BY with unique tie-breakers for paginated SQL, such as date DESC NULLS LAST, sourceKey. For joins, include the joined row keys too.
-- For general text discovery, use ILIKE. Incoming citation searches use resolveCase and findCitingDecisions; never use wildcard fragments to identify a cited authority.
+- Successful SQL queries return every query row to the table and CSV export, without pagination. Add a SQL LIMIT only when the user requests a fixed-size sample or top N results. Never silently add a LIMIT to work around a result-size error.
+- Model context may contain only a preview of those rows: rowCount is the full query count and modelRowsOmitted identifies omitted rows. Do not calculate overall statistics or negative findings from a preview. Use SQL aggregates over the full matching data or targeted queries for additional evidence. Select metadata and relevant passages instead of entire decision texts. Results exceeding 100,000 rows or 10 MiB fail explicitly without returning a partial table.
+- Use a deterministic ORDER BY with unique tie-breakers, such as date DESC NULLS LAST, sourceKey, so results and model previews have a stable order.
+- For general text discovery, use ILIKE. Citation searches about a named authority first use resolveCase, then runSql like any other search. Use the resolved identifiers and document metadata; never use wildcard name fragments to identify an authority.
 - Dates are stored in "Decision"."date".
 - If joining factor data, use "DecisionFactor" and "Factor".
 - If joining provision data, use "DecisionProvision" and "Provision".
@@ -23,7 +24,7 @@ Important:
 - Seed appeal-chain queries with a specific decision ID or the manual judgment, not every record sharing a docket number: an Advocate General opinion can share the judgment's case number.
 - For citation queries, "Citation"."citingDecisionId" is the decision doing the citing and "Citation"."citedDecisionId" is the decision being cited.
 - Resolved citations use "citedDecisionId"; unresolved citation strings are stored in "citedReference".
-- The dedicated citation service handles exact identifiers, full-text fallback, ambiguity, deduplication, evidence and pagination. Do not replace it with broad name searches or searches of the cited decision's text.
+- For incoming citations, search the citing decisions: combine stored links/references with a full-text candidate search where needed. Do not search the cited decision's own text to establish incoming citations. The resolver supplies PostgreSQL citationPatterns for candidate retrieval; these can match docket variants (including appeal suffixes), so compare the full identifier and document context before asserting a citation. Exclude the target document itself and deduplicate decision IDs. A matching docket alone is not proof of citation to the selected judgment.
 - Treat full-text matches as possible mentions requiring context review, not automatically as established citations. Check missing texts and "citationsProcessed" when explaining coverage; a processed flag does not guarantee every citation was extracted.
 - State negative citation findings as limited to the stored collection and the searches performed. Distinguish citations made by the target (outgoing) from decisions citing it (incoming); enrichment totals across cases do not imply every case has incoming citations.
 - For "most cited" questions, usually count DISTINCT "citingDecisionId" to avoid overcounting repeated mentions within one decision.
@@ -172,7 +173,7 @@ FROM "Decision" d
 WHERE d."text" ILIKE '%intention to block%'
 ORDER BY d."date" DESC NULLS LAST, d."sourceKey"
 
-For incoming citations, use resolveCase and findCitingDecisions. The following resolved-only SQL is illustrative and incomplete; it omits unresolved citations and must not be used to answer an incoming citation search:
+After resolving the authority, use runSql for incoming citations. This example retrieves stored links only; substitute the resolved identity and constrain document metadata when applicable. It omits unresolved references and text-only mentions, so supplement it before making completeness claims. Stored links alone are not automatic document-level verification:
 
 SELECT DISTINCT
   d."sourceKey",

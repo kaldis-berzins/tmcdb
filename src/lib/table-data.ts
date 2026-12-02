@@ -1,5 +1,3 @@
-import type { CitingDecision } from './citations/types';
-
 export function columnKey(column: string) {
   return column.replace(/[^a-z0-9]/gi, '').toLowerCase();
 }
@@ -30,21 +28,5 @@ export function sqlGridRows(rows: Record<string, unknown>[], columns: string[]):
   return rows.map((row, index) => ({
     id: index + 1,
     ...Object.fromEntries(columns.map((column, columnIndex) => [`column${columnIndex}`, formatValue(row[column])]))
-  }));
-}
-
-export function citationGridRows(decisions: CitingDecision[]) {
-  return decisions.map((decision) => ({
-    id: decision.id,
-    decision,
-    caseNumber: [decision.caseNumber, `Source: ${decision.sourceKey}`, decision.badFaithOutcome].filter(Boolean).join('\n'),
-    context: `${decision.date ?? 'Date unavailable'}\n${decision.institution}`,
-    evidence: decision.evidence.map((evidence) => [
-      `${evidence.reference} · ${evidence.verification === 'verified' ? 'verified' : 'document uncertain'}`,
-      evidence.passage,
-      `${evidence.source === 'decision_text' ? 'Decision text' : 'Stored citation passage'}${evidence.offset !== null ? ` · character ${evidence.offset}` : ''}`
-    ].join('\n')).join('\n\n') + (decision.evidenceCount > decision.evidence.length
-      ? `\n\n${decision.evidenceCount} passages found; first ${decision.evidence.length} shown.` : ''),
-    decisionUrl: decision.decisionUrl ?? ''
   }));
 }

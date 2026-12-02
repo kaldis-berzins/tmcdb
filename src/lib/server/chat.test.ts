@@ -5,12 +5,15 @@ import { simulateReadableStream } from 'ai';
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider';
 import { createChatResponse } from './chat';
 import type { SqlResultLabel } from '../sql-results';
+import { compactSqlMessages, SQL_MODEL_MAX_ROWS } from '../sql-model-output';
+import type { UIMessage } from 'ai';
+import { resolveCase } from '../citations/authorities';
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };
 const request = (text: string) => new Request('http://localhost/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: [{ id: 'user', role: 'user', parts: [{ type: 'text', text }] }] }) });
 function stream(chunks: LanguageModelV4StreamPart[]) { return { stream: simulateReadableStream({ chunks, initialDelayInMs: null, chunkDelayInMs: null }) }; }
 const finish = (tools = false): LanguageModelV4StreamPart => ({ type: 'finish', usage, finishReason: { unified: tools ? 'tool-calls' : 'stop', raw: tools ? 'tool_calls' : 'stop' } });
-const sqlOutput = (rows: Record<string, string>[]) => ({ rows, rowCount: rows.length, truncated: false, hasMore: false, nextCursor: null, completeness: 'unknown' as const, limitation: 'The query may contain its own LIMIT.' });
+const sqlOutput = (rows: Record<string, string>[]) => ({ rows, rowCount: rows.length, columns: Object.keys(rows[0] ?? {}), completeness: 'unknown' as const, limitation: 'The query may contain its own LIMIT.' });
 const labelResponse = (labels: SqlResultLabel[]) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ labels }) }], usage, finishReason: { unified: 'stop' as const, raw: 'stop' }, warnings: [] });
 function events(body: string) {
   return body.split('\n').filter((line) => line.startsWith('data: {')).map((line) => JSON.parse(line.slice(6)));
@@ -27,7 +30,7 @@ test('tool exhaustion reserves a tools-disabled final step and produces a fallba
   assert.equal(calls, 8);
   assert.equal(model.doStreamCalls[7]?.toolChoice?.type, 'none');
   assert.match(body, /data-search-status/);
-  assert.match(body, /citation search was not completed/);
+  assert.match(body, /no SQL query completed/);
   assert.match(body, /fallback-summary/);
 });
 
@@ -64,21 +67,130 @@ test('a model-supplied identifier cannot replace an unknown requested name', asy
 });
 
 test('an explicit numbered reply selects the previously offered authority', async () => {
-  const { resolveCase } = await import('../citations/authorities');
   let calls = 0;
-  const model = new MockLanguageModelV4({ doStream: async () => {
-    calls++;
-    return calls === 1 ? stream([{ type: 'tool-call', toolCallId: 'resolve', toolName: 'resolveCase', input: JSON.stringify({ query: 'Raimund' }) }, finish(true)]) : stream([finish()]);
-  } });
+  const model = new MockLanguageModelV4({
+    doStream: async () => ++calls === 1
+      ? stream([{ type: 'tool-call', toolCallId: 'resolve', toolName: 'resolveCase', input: JSON.stringify({ query: 'Raimund' }) }, finish(true)])
+      : calls === 2 ? stream([{ type: 'tool-call', toolCallId: 'selected', toolName: 'runSql', input: JSON.stringify({ title: 'Find citation matches for the selected authority', sql: 'SELECT selected' }) }, finish(true)]) : stream([finish()]),
+    doGenerate: async () => labelResponse([{ resultId: 'selected', title: 'Selected authority matches', role: 'final' }])
+  });
   const input = new Request('http://localhost/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: [
     { id: 'question', role: 'user', parts: [{ type: 'text', text: 'Find decisions citing Raimund' }] },
     { id: 'choices', role: 'assistant', parts: [{ type: 'text', text: 'Choose an authority.' }, { type: 'data-case-resolution', data: resolveCase('Raimund') }] },
     { id: 'selection', role: 'user', parts: [{ type: 'text', text: '1' }] }
   ] }) });
-  const body = await (await createChatResponse(input, model)).text();
+  let executions = 0;
+  const body = await (await createChatResponse(input, model, async () => { executions++; return sqlOutput([{ caseNumber: 'match' }]); })).text();
   assert.match(body, /"status":"resolved"/);
   assert.match(body, /C-425\/16/);
   assert.doesNotMatch(body, /T-56\/15/);
+  assert.equal(executions, 1);
+  assert.match(body, /tool-output-available/);
+});
+
+test('resolved citation searches and subsequent aggregates use ordinary SQL results and labels', async () => {
+  let calls = 0;
+  const queries: string[] = [];
+  const model = new MockLanguageModelV4({
+    doStream: async (options) => {
+      calls++;
+      if (calls === 1) {
+        assert.deepEqual(options.toolChoice, { type: 'tool', toolName: 'resolveCase' });
+        assert.deepEqual(options.tools?.map((entry) => entry.name), ['resolveCase']);
+        return stream([{ type: 'tool-call', toolCallId: 'resolve', toolName: 'resolveCase', input: JSON.stringify({ query: 'Lindt' }) }, finish(true)]);
+      }
+      assert.ok(options.tools?.some((entry) => entry.name === 'runSql'));
+      assert.ok(!options.tools?.some((entry) => entry.name === 'findCitingDecisions'));
+      const sql = calls === 2 ? 'SELECT citation_evidence' : 'SELECT outcome_counts';
+      return calls <= 3 ? stream([{ type: 'tool-call', toolCallId: `sql-${calls}`, toolName: 'runSql', input: JSON.stringify({ title: sql, sql }) }, finish(true)]) : stream([finish()]);
+    },
+    doGenerate: async () => labelResponse([
+      { resultId: 'sql-2', title: 'Lindt citation candidates', role: 'supporting' },
+      { resultId: 'sql-3', title: 'Outcomes of matching decisions', role: 'final' }
+    ])
+  });
+  const body = await (await createChatResponse(request('Find decisions citing Lindt and group them by outcome'), model, async (sql) => {
+    queries.push(sql);
+    return sqlOutput([{ result: sql }]);
+  })).text();
+  assert.deepEqual(queries, ['SELECT citation_evidence', 'SELECT outcome_counts']);
+  const chunks = events(body);
+  const resolution = chunks.find((chunk) => chunk.type === 'tool-output-available' && chunk.toolCallId === 'resolve').output;
+  assert.equal(resolution.candidates[0].caseNumber, 'C-529/07');
+  assert.ok(resolution.citationPatterns.caseNumber);
+  assert.ok(resolution.citationPatterns.ecli);
+  assert.equal(chunks.filter((chunk) => chunk.type === 'data-sql-result-label').length, 2);
+  assert.doesNotMatch(body, /data-citation-result|nextCursor|hasMore/);
+  assert.equal(chunks.find((chunk) => chunk.type === 'data-search-status').data.status, 'finished');
+});
+
+for (const name of ['Raimund', 'UnconfiguredParty']) {
+  test(`SQL cannot bypass authority clarification for ${name}`, async () => {
+    let calls = 0;
+    let executions = 0;
+    const model = new MockLanguageModelV4({ doStream: async () => ++calls === 1
+      ? stream([
+        { type: 'tool-call', toolCallId: 'resolve', toolName: 'resolveCase', input: JSON.stringify({ query: 'C-17/24' }) },
+        { type: 'tool-call', toolCallId: 'bypass', toolName: 'runSql', input: JSON.stringify({ title: 'Bypass identity', sql: 'SELECT guessed_authority' }) }, finish(true)
+      ]) : stream([finish()]) });
+    const body = await (await createChatResponse(request(`Find decisions citing ${name}`), model, async () => { executions++; return sqlOutput([]); })).text();
+    assert.equal(executions, 0);
+    assert.match(body, name === 'Raimund' ? /"status":"ambiguous"/ : /"status":"unresolved"/);
+  });
+}
+
+for (const [text, expected] of [
+  ['Group those decisions by year', 'resolved'],
+  ['Find decisions citing it', 'resolved'],
+  ['Find decisions citing UnconfiguredParty', 'unresolved'],
+  ['Find decisions citing UnconfiguredParty and group those by year', 'unresolved']
+] as const) {
+  test(`authority history handles follow-up: ${text}`, async () => {
+    let calls = 0;
+    const model = new MockLanguageModelV4({ doStream: async () => ++calls === 1
+      ? stream([{ type: 'tool-call', toolCallId: 'resolve', toolName: 'resolveCase', input: JSON.stringify({ query: 'Lindt' }) }, finish(true)]) : stream([finish()]) });
+    const input = new Request('http://localhost/api/chat', { method: 'POST', body: JSON.stringify({ messages: [
+      { id: 'previous', role: 'assistant', parts: [{ type: 'data-case-resolution', data: resolveCase('Lindt') }] },
+      { id: 'followup', role: 'user', parts: [{ type: 'text', text }] }
+    ] }) });
+    const body = await (await createChatResponse(input, model)).text();
+    const resolution = events(body).find((chunk) => chunk.type === 'data-case-resolution').data;
+    assert.equal(resolution.status, expected);
+    if (expected === 'resolved') assert.equal(resolution.candidates[0].caseNumber, 'C-529/07');
+  });
+}
+
+test('a referential follow-up cannot bypass an unanswered authority choice', async () => {
+  let calls = 0;
+  let executions = 0;
+  const model = new MockLanguageModelV4({ doStream: async (options) => {
+    if (++calls === 1) {
+      assert.deepEqual(options.toolChoice, { type: 'tool', toolName: 'resolveCase' });
+      return stream([{ type: 'tool-call', toolCallId: 'resolve', toolName: 'resolveCase', input: JSON.stringify({ query: 'Raimund v Aigner' }) }, finish(true)]);
+    }
+    assert.deepEqual(options.toolChoice, { type: 'none' });
+    return stream([finish()]);
+  } });
+  const input = new Request('http://localhost/api/chat', { method: 'POST', body: JSON.stringify({ messages: [
+    { id: 'choices', role: 'assistant', parts: [{ type: 'data-case-resolution', data: resolveCase('Raimund') }] },
+    { id: 'followup', role: 'user', parts: [{ type: 'text', text: 'Group those decisions by year' }] }
+  ] }) });
+  const body = await (await createChatResponse(input, model, async () => { executions++; return sqlOutput([]); })).text();
+  assert.equal(executions, 0);
+  assert.match(body, /"status":"ambiguous"/);
+});
+
+test('general citation statistics do not require selecting an authority', async () => {
+  let calls = 0;
+  let executions = 0;
+  const model = new MockLanguageModelV4({
+    doStream: async () => ++calls === 1
+      ? stream([{ type: 'tool-call', toolCallId: 'ranking', toolName: 'runSql', input: JSON.stringify({ title: 'Most cited decisions', sql: 'SELECT citation_counts' }) }, finish(true)]) : stream([finish()]),
+    doGenerate: async () => labelResponse([{ resultId: 'ranking', title: 'Most cited decisions', role: 'final' }])
+  });
+  const body = await (await createChatResponse(request('Which decisions are most cited?'), model, async () => { executions++; return sqlOutput([]); })).text();
+  assert.equal(executions, 1);
+  assert.doesNotMatch(body, /data-case-resolution/);
 });
 
 test('SQL titles describe intent, then are reviewed using the answer and actual results', async () => {
@@ -183,3 +295,45 @@ test('SQL label review still runs after exhausting the research step budget', as
   assert.equal(events(body).filter((chunk) => chunk.type === 'data-sql-result-label').length, 7);
   assert.match(body, /fallback-summary/);
 });
+
+test('full results reach the UI while research and label review receive a bounded preview', async () => {
+  let calls = 0;
+  const rows = Array.from({ length: 2541 }, (_, i) => ({ caseNumber: `case-${i + 1}` }));
+  const model = new MockLanguageModelV4({
+    doStream: async () => ++calls === 1
+      ? stream([{ type: 'tool-call', toolCallId: 'all', toolName: 'runSql', input: JSON.stringify({ title: 'Find all decisions', sql: 'SELECT decisions' }) }, finish(true)])
+      : stream([finish()]),
+    doGenerate: async () => labelResponse([{ resultId: 'all', title: 'All returned decisions', role: 'final' }])
+  });
+  const body = await (await createChatResponse(request('Find all decisions'), model, async () => sqlOutput(rows))).text();
+  const output = events(body).find((event) => event.type === 'tool-output-available').output;
+  assert.equal(output.rows.length, 2541);
+  assert.equal(output.rowCount, 2541);
+  assert.equal(output.rows.at(-1).caseNumber, 'case-2541');
+  assert.doesNotMatch(JSON.stringify(model.doStreamCalls[0]!.tools), /maxRows/);
+  for (const prompt of [model.doStreamCalls[1]!.prompt, model.doGenerateCalls[0]!.prompt]) {
+    const context = JSON.stringify(prompt);
+    assert.match(context, /case-100/);
+    assert.doesNotMatch(context, /case-101|case-2541/);
+    assert.match(context, /modelRowsOmitted/);
+    assert.match(context, /2541/);
+  }
+});
+
+for (const compacted of [false, true]) {
+  test(`follow-up context stays bounded with ${compacted ? 'compacted' : 'full'} SQL history`, async () => {
+    const messages: UIMessage[] = [
+      { id: 'first', role: 'user', parts: [{ type: 'text', text: 'Find decisions' }] },
+      { id: 'result', role: 'assistant', parts: [{ type: 'tool-runSql', toolCallId: 'previous', state: 'output-available', input: { title: 'Find decisions', sql: 'SELECT decisions' }, output: { ok: true, ...sqlOutput(Array.from({ length: 2541 }, (_, i) => ({ caseNumber: `case-${i + 1}` }))) } }] },
+      { id: 'followup', role: 'user', parts: [{ type: 'text', text: 'How many did that query return?' }] }
+    ];
+    const model = new MockLanguageModelV4({ doStream: async () => stream([finish()]) });
+    const input = new Request('http://localhost/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: compacted ? compactSqlMessages(messages) : messages }) });
+    await (await createChatResponse(input, model)).text();
+    const context = JSON.stringify(model.doStreamCalls[0]!.prompt);
+    assert.match(context, new RegExp(`case-${SQL_MODEL_MAX_ROWS}`));
+    assert.doesNotMatch(context, /case-2541/);
+    assert.match(context, /2541/);
+    assert.match(context, /modelRowsOmitted/);
+  });
+}

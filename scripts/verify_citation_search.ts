@@ -35,9 +35,10 @@ try {
     assert.equal(result.rowCount, 1);
     await assert.rejects(runReadOnlySql('SELECT 1 FROM pg_sleep(11)'), (error: unknown) => classifyQueryError(error).kind === 'timeout');
     await assert.rejects(withReadOnlyTransaction((tx) => tx.$executeRaw`UPDATE "Decision" SET "sourceKey" = "sourceKey" WHERE false`));
-    const limited = await runReadOnlySql('SELECT n FROM generate_series(1, 3) n', 2);
-    assert.equal(limited.truncated, true);
-    console.log('Timeout, row-cap and database read-only checks passed.');
+    const complete = await runReadOnlySql('SELECT n FROM generate_series(1, 2500) n');
+    assert.equal(complete.rowCount, 2500);
+    await assert.rejects(runReadOnlySql('SELECT n FROM generate_series(1, 100001) n'), /row result limit/);
+    console.log('Timeout, complete result, size limit and database read-only checks passed.');
   }
 } finally {
   await mkdir('.cache/citation-audit', { recursive: true });

@@ -1,6 +1,6 @@
 // src/lib/server/sql.ts
 import { withReadOnlyTransaction, QueryValidationError } from './read-only';
-import { createSqlPagination } from './sql-pagination';
+import { createSqlQuery } from './sql-results';
 
 const FORBIDDEN_SQL = [
   /\bset_config\b/i,
@@ -160,8 +160,5 @@ export function validateReadOnlySql(sql: string) {
   return normalized;
 }
 
-const pagination = createSqlPagination(validateReadOnlySql, (sql) =>
+export const runReadOnlySql = createSqlQuery(validateReadOnlySql, (sql) =>
   withReadOnlyTransaction((tx) => tx.$queryRawUnsafe<unknown[]>(sql)));
-
-export const runReadOnlySql = pagination.first;
-export const continueReadOnlySql = pagination.next;

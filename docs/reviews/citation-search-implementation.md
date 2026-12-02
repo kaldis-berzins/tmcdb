@@ -1,5 +1,7 @@
 # Citation search implementation and validation
 
+> Historical implementation: chat now preserves `resolveCase` for disambiguation and uses ordinary `runSql` results for citation searches and analysis. The dedicated citation UI and continuation endpoint have been removed. The verifier described below remains available to the audit/verification scripts; chat SQL matches are not automatically verified by it.
+
 Implemented and checked on 11 November 2026 against the configured database. This records the implementation of `citation-search-issues.md`; it does not claim coverage of all EUIPO case law.
 
 ## Behavior

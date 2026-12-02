@@ -3,18 +3,14 @@
   import { Grid, WillowDark, type IApi, type IColumnConfig, type IRow } from '@svar-ui/svelte-grid';
 
   let { data, columns, caption = 'Results', fileName = 'results', rowHeight = 76, children,
-    hasMore, loading = false, loadError = '', onLoadMore, paginationNote }: {
+    resultNote }: {
     data: IRow[];
     columns: IColumnConfig[];
     caption?: string | undefined;
     fileName?: string;
     rowHeight?: number;
     children?: Snippet | undefined;
-    hasMore?: boolean | undefined;
-    loading?: boolean;
-    loadError?: string;
-    onLoadMore?: (() => void) | undefined;
-    paginationNote?: string | undefined;
+    resultNote?: string | undefined;
   } = $props();
 
   let api = $state<IApi>();
@@ -116,7 +112,7 @@
     <div class="table-toolbar">
       <button class="table-heading" type="button" onclick={toggleTable} aria-expanded={tableVisible} aria-controls={`${id}-body`} aria-label={`${tableVisible ? 'Collapse' : 'Show'} table: ${caption}`}>
         <svg class="table-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" /></svg>
-        <span class="heading-text"><strong>{caption}</strong><span class="table-meta">Table · {data.length} loaded row{data.length === 1 ? '' : 's'}{!tableVisible ? ' · Collapsed' : ''}</span></span>
+        <span class="heading-text"><strong>{caption}</strong><span class="table-meta">Table · {data.length} row{data.length === 1 ? '' : 's'}{!tableVisible ? ' · Collapsed' : ''}</span></span>
         <svg class="chevron" class:open={tableVisible} viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
       </button>
       <div class="table-actions">
@@ -124,7 +120,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18M15 3v18" /></svg>
           <span>Columns{hiddenCount ? ` (${hiddenCount} hidden)` : ''}</span>
         </button>
-        <button type="button" onclick={exportCsv} disabled={!api || !data.length} title="Download all columns and loaded rows with full text as CSV">
+        <button type="button" onclick={exportCsv} disabled={!api || !data.length} title="Download all columns and rows with full text as CSV">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5" /></svg>
           <span>CSV</span>
         </button>
@@ -155,12 +151,8 @@
         </div>
       {:else}<p class="empty-result">No rows returned.</p>{/if}
     </div>
-    {#if hasMore !== undefined || paginationNote}
-      <div class="table-pagination" aria-busy={loading}>
-        <p role="status">{paginationNote ?? (hasMore ? 'More rows available.' : 'All query rows loaded.')}</p>
-        {#if hasMore && onLoadMore}<button type="button" onclick={onLoadMore} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>{/if}
-        {#if loadError}<p class="load-error" role="alert">{loadError} Loaded rows remain available.</p>{/if}
-      </div>
+    {#if resultNote}
+      <div class="table-note"><p role="status">{resultNote}</p></div>
     {/if}
   </section>
 </div>
@@ -203,8 +195,6 @@
   dialog::backdrop { background: rgb(3 7 18 / 0.8); }
   .export-error { padding: 0.5rem 0.75rem; margin: 0; color: #fecaca; }
   .empty-result { padding: 0.75rem; margin: 0; }
-  .table-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.65rem 0.75rem; border-top: 1px solid #374151; flex-shrink: 0; font-size: 0.8rem; color: #cbd5e1; }
-  .table-pagination p { margin: 0; }
-  .table-pagination button { flex-shrink: 0; }
-  .table-pagination .load-error { flex-basis: 100%; color: #fecaca; }
+  .table-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.65rem 0.75rem; border-top: 1px solid #374151; flex-shrink: 0; font-size: 0.8rem; color: #cbd5e1; }
+  .table-note p { margin: 0; }
 </style>

@@ -15,6 +15,36 @@ To install:
 - `npm run studio` opens Prisma Studio
 - `npm run migrate` runs Prisma migrations and regenerates the client
 
+## Versioned container images
+
+The Docker workflow publishes images to `ghcr.io/kaldis-berzins/tmcdb` when a version Git tag such as `v0.12` or `v0.12.0` is pushed. The image tag matches the Git tag exactly, including the `v` prefix; `package.json` does not determine the image version.
+
+Commit the app changes and workflow before tagging the commit you want to release. From that commit on `master`, run:
+
+```bash
+git push origin master
+git tag -a v0.12 -m "Release v0.12"
+git push origin v0.12
+```
+
+After the Docker workflow finishes successfully, pull that version with:
+
+```bash
+docker pull ghcr.io/kaldis-berzins/tmcdb:v0.12
+```
+
+Tag builds also update `:latest` to the last published tag build. Pushes to `master` publish `:master`; pull requests build without publishing. Use a new Git tag for each release rather than moving an existing tag, so versioned image references keep identifying the same release. A GitHub Release is optional.
+
+## SQL result tables
+
+SQL tables and CSV exports contain every row returned by the query, without a Load more step. Explicit SQL filters and `LIMIT` clauses still apply. Queries exceeding 100,000 rows or 10 MiB of serialized row data fail with an explanation instead of displaying a partial result; the existing read-only transaction and timeouts remain in place.
+
+The browser retains the complete result. The AI receives the total row count, columns, and a preview of up to 100 whole rows within 32 KiB, including on follow-up messages and table-title review. Larger rows are omitted from the preview rather than shortened. Overall statistics must be calculated with SQL aggregates; additional evidence can be retrieved with targeted queries. This preview does not limit tables or exports.
+
+Citation questions about a named authority first use `resolveCase`. Ambiguous names require user selection; unknown names require an identifier. Once resolved, citation matching, evidence retrieval and aggregation use `runSql` and the same tables, exports and model previews as other queries. SQL citation matches are not automatically verified: the assistant must distinguish stored links, document evidence and docket-only candidates, and explain search coverage.
+
+Run SQL and model-context tests with `node --import tsx/esm --test src/lib/server/sql-results.test.ts src/lib/sql-model-output.test.ts src/lib/server/chat.test.ts`. With the dev server running, `node scripts/table_pagination.test.mjs` checks complete SQL results, CSV exports and follow-up history; `node scripts/authority_search.test.mjs` checks authority selection followed by ordinary SQL tables.
+
 ## Data import and processing scripts
 
 - `npm run import:euipo -- <path-to-json>` imports a EUIPO export file, downloads decision text when available, and syncs related-case links for that batch
@@ -193,7 +223,7 @@ docker compose up -d tmcdb
 
 ## Citation search and audit
 
-Incoming citation questions use a dedicated authority resolver and search service. Ambiguous names require selection; unknown names require a complete case number or ECLI. Results distinguish verified document citations from uncertain docket mentions, show evidence, and support continuation without changing the selected authority. See [implementation and validation notes](docs/reviews/citation-search-implementation.md).
+Chat citation questions preserve authority disambiguation, then use ordinary SQL querying and result tables. The independent citation audit and verification scripts retain the deterministic reference parser and evidence checks for data-quality work. The [earlier implementation and validation notes](docs/reviews/citation-search-implementation.md) describe that verifier and the former dedicated chat workflow.
 
 Preview citation link repairs and newly discovered references:
 

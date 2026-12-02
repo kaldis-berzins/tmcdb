@@ -5,9 +5,9 @@
   import MarkdownText from '$lib/components/MarkdownText.svelte';
   import SqlResultTable from '../lib/components/SQLResultTable.svelte';
 
-  import CitationSearchResults from '../lib/components/CitationSearchResults.svelte';
-  import type { CitationSearchResult, CaseResolution, Authority } from '../lib/citations/types';
+  import type { CaseResolution, Authority } from '../lib/citations/types';
   import { sqlResultLabel, sqlResultHeading } from '$lib/sql-results';
+  import { compactSqlMessages } from '$lib/sql-model-output';
 
   function dataPart(part: unknown): { type: string; data: unknown } | undefined {
     return part && typeof part === 'object' && 'type' in part && 'data' in part ? part as { type: string; data: unknown } : undefined;
@@ -26,8 +26,6 @@
     rows?: SqlRow[];
     error?: string;
     truncated?: boolean;
-    hasMore?: boolean;
-    nextCursor?: string | null;
     limitation?: string;
   };
 
@@ -38,7 +36,6 @@
     input?: {
       title?: string;
       sql?: string;
-      maxRows?: number;
     };
     output?: RunSqlOutput;
     errorText?: string;
@@ -63,7 +60,10 @@
 
   const chat = new Chat({
     transport: new DefaultChatTransport({
-      api: '/api/chat'
+      api: '/api/chat',
+      prepareSendMessagesRequest: ({ id, messages, trigger, messageId, body }) => ({
+        body: { ...body, id, messages: compactSqlMessages(messages), trigger, messageId }
+      })
     })
   });
 
@@ -109,8 +109,6 @@
               {:else}
                 <p>{part.text}</p>
               {/if}
-            {:else if dataPart(part)?.type === 'data-citation-result'}
-              <CitationSearchResults result={dataPart(part)!.data as CitationSearchResult} />
             {:else if dataPart(part)?.type === 'data-case-resolution'}
               {@const resolution = dataPart(part)!.data as CaseResolution}
               {#if resolution.status !== 'resolved'}
@@ -143,8 +141,6 @@
                     rows={rows}
                     columns={getColumns(output)}
                     caption={heading}
-                    hasMore={output.hasMore}
-                    nextCursor={output.nextCursor}
                     truncated={output.truncated}
                   >
                     {@render queryDetails()}
@@ -180,7 +176,7 @@
     {/if}
 
     {#if interrupted && chat.status !== 'streaming' && chat.status !== 'submitted'}
-      <p role="status">Response stopped. Displayed results remain available; search completion is unconfirmed. Use Load more where available.</p>
+      <p role="status">Response stopped. Displayed results remain available; search completion is unconfirmed.</p>
     {/if}
 
     {#if chat.error}

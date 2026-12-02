@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { citationGridRows, orderColumns, safeUrl, sqlGridRows } from './table-data';
+import { orderColumns, safeUrl, sqlGridRows } from './table-data';
 
 test('arbitrary SQL fields cannot overwrite grid row identity or layout metadata', () => {
   const columns = ['id', 'rowHeight', '$level', 'Evidence, quoted', '__proto__'];
@@ -21,18 +21,4 @@ test('SQL formatting preserves full values and prioritized columns', () => {
   ]);
   assert.equal(safeUrl('javascript:alert(1)'), undefined);
   assert.equal(safeUrl('https://example.com/decision'), 'https://example.com/decision');
-});
-
-test('citation exports retain evidence, provenance, verification, URLs, and passage limits', () => {
-  const rows = citationGridRows([{
-    id: 'decision-1', sourceKey: 'euipo:1', caseNumber: 'C 1', date: null, institution: 'EUIPO',
-    decisionUrl: 'https://example.com/decision', badFaithOutcome: 'Rejected', verification: 'case_only',
-    evidenceCount: 3, evidence: [{ reference: 'C-1/24', passage: 'Full passage with C-1/24.', offset: 1234, source: 'decision_text', verification: 'case_only' }]
-  }]);
-  assert.match(rows[0]!.evidence, /Full passage with C-1\/24\./);
-  assert.match(rows[0]!.evidence, /document uncertain/);
-  assert.match(rows[0]!.evidence, /character 1234/);
-  assert.match(rows[0]!.evidence, /3 passages found; first 1 shown/);
-  assert.match(rows[0]!.caseNumber, /Source: euipo:1\nRejected/);
-  assert.equal(rows[0]!.decisionUrl, 'https://example.com/decision');
 });
